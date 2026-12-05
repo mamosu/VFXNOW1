@@ -1,0 +1,78 @@
+# Codemagic: build VFXNOW in the cloud and upload it to TestFlight (no Mac needed).
+#
+# Before the first build, edit the 3 values marked EDIT ME:
+#   1. app_store_connect: the name you gave your App Store Connect API key in Codemagic
+#   2. bundle_identifier + BUNDLE_ID: your app's bundle ID (must match App Store Connect)
+#   3. APP_STORE_APPLE_ID: the numeric "Apple ID" shown in App Store Connect › App Information
+
+workflows:
+  # No Apple Developer account needed. Produces VFXNOW-unsigned.ipa,
+  # which you sign + install with Sideloadly or AltStore using a free Apple ID.
+  vfxnow-unsigned:
+    name: VFXNOW unsigned .ipa (free)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build unsigned app
+        script: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build \
+            -project VFXNOW.xcodeproj \
+            -scheme VFXNOW \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee build/xcodebuild.log
+      - name: Package .ipa
+        script: |
+          mkdir -p build/ipa/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/VFXNOW.app build/ipa/Payload/
+          cd build/ipa && zip -qry VFXNOW-unsigned.ipa Payload
+    artifacts:
+      - build/ipa/*.ipa
+      - build/xcodebuild.log
+
+  # Needs the paid Apple Developer Program.
+  vfxnow-testflight:
+    name: VFXNOW → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: VFXNOW Key            # EDIT ME (1)
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.yourname.vfxnow # EDIT ME (2)
+      vars:
+        XCODE_PROJECT: "VFXNOW.xcodeproj"
+        XCODE_SCHEME: "VFXNOW"
+        BUNDLE_ID: com.yourname.vfxnow         # EDIT ME (2) — same as above
+        APP_STORE_APPLE_ID: 1234567890         # EDIT ME (3)
+      xcode: latest
+    scripts:
+      - name: Set bundle ID
+        script: |
+          sed -i '' "s/com\.yourname\.vfxnow/$BUNDLE_ID/g" "$XCODE_PROJECT/project.pbxproj"
+      - name: Set up code signing
+        script: xcode-project use-profiles
+      - name: Bump build number
+        script: |
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" 2>/dev/null || echo 0)
+          agvtool new-version -all $(($LATEST + 1))
+      - name: Build .ipa
+        script: |
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
