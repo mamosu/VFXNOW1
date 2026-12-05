@@ -1,0 +1,73 @@
+# Builds an unsigned VFXNOW .ipa on GitHub's free macOS runners and publishes it
+# as a GitHub Release, so it can be downloaded straight to an iPhone.
+# Latest build: https://github.com/mamosu/VFXNOW1/releases/latest
+
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      - name: Install Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already present"
+
+      - name: Download Depth Anything V2 model
+        run: ./scripts/fetch_model.sh
+
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build \
+            -project VFXNOW.xcodeproj \
+            -scheme VFXNOW \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee build/xcodebuild.log
+
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:|warning: unable" build/xcodebuild.log | head -100 || true
+
+      - name: Package .ipa
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/VFXNOW.app build/ipa/Payload/
+          cd build/ipa && zip -qry VFXNOW-unsigned.ipa Payload
+          ls -lh VFXNOW-unsigned.ipa
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: VFXNOW build ${{ github.run_number }}
+          body: |
+            Unsigned build for SideStore / Sideloadly.
+            Commit: ${{ github.sha }}
+          files: build/ipa/VFXNOW-unsigned.ipa
+          make_latest: true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
