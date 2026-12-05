@@ -33,26 +33,43 @@ enum MetavidoMetadata {
         return simd_quatf(ix: -q.imag.x, iy: -q.imag.y, iz: q.imag.z, r: q.real)
     }
 
+    /// Live capture: pose from ARKit, lens from the camera intrinsics.
+    /// `zoom` is the digital zoom factor (1 = no zoom).
     static func make(camera: ARCamera,
                      origin: SIMD3<Float>,
+                     zoom: Float,
                      depthRange: SIMD2<Float>) -> [Float] {
-        // Position, relative to where recording started
-        let p = unityPosition(camera.transform) - origin
-
-        // Rotation with a non-negative w, so w can be reconstructed
-        let q = unityRotation(camera.transform)
-        let sign: Float = q.real < 0 ? -1 : 1
-
         // Projection for the encoded 16:9 frame (landscape, full width)
         let proj = camera.projectionMatrix(for: .landscapeRight,
                                            viewportSize: frameSize,
                                            zNear: 0.01, zFar: 100)
-        let m00 = proj.columns.0.x
-        let m02 = proj.columns.2.x
-        let m12 = proj.columns.2.y
+        return pack(position: unityPosition(camera.transform) - origin,
+                    rotation: unityRotation(camera.transform),
+                    m00: proj.columns.0.x * zoom,
+                    m02: proj.columns.2.x * zoom,
+                    m12: proj.columns.2.y * zoom,
+                    depthRange: depthRange)
+    }
+
+    /// Imported footage: fixed camera at the origin with a given horizontal FOV.
+    static func makeStatic(horizontalFOVDegrees: Float,
+                           depthRange: SIMD2<Float>) -> [Float] {
+        let hfov = horizontalFOVDegrees * .pi / 180
+        return pack(position: .zero,
+                    rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1),
+                    m00: 1 / tan(hfov / 2),
+                    m02: 0, m12: 0,
+                    depthRange: depthRange)
+    }
+
+    private static func pack(position p: SIMD3<Float>,
+                             rotation q: simd_quatf,
+                             m00: Float, m02: Float, m12: Float,
+                             depthRange: SIMD2<Float>) -> [Float] {
+        // Rotation with a non-negative w, so w can be reconstructed
+        let sign: Float = q.real < 0 ? -1 : 1
         let m11 = m00 * 16 / 9 // Y-factor for 16:9, same as the original
         let fov = atan(1 / m11) * 2
-
         return [p.x, p.y, p.z,
                 q.imag.x * sign, q.imag.y * sign, q.imag.z * sign,
                 m02, m12, fov,

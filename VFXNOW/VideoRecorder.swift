@@ -19,7 +19,22 @@ final class VideoRecorder {
 
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 
-        let settings: [String: Any] = [
+        let settings = Self.videoSettings(frameRate: frameRate)
+
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        input.expectsMediaDataInRealTime = true
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
+                                                       sourcePixelBufferAttributes: nil)
+        guard writer.canAdd(input) else {
+            throw NSError(domain: "VFXNOW", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Can't add video input"])
+        }
+        writer.add(input)
+    }
+
+    /// H.264 1920x1080 settings shared by live recording and footage import.
+    static func videoSettings(frameRate: Int) -> [String: Any] {
+        return [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: 1920,
             AVVideoHeightKey: 1080,
@@ -37,16 +52,6 @@ final class VideoRecorder {
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ]
         ]
-
-        input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-        input.expectsMediaDataInRealTime = true
-        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
-                                                       sourcePixelBufferAttributes: nil)
-        guard writer.canAdd(input) else {
-            throw NSError(domain: "VFXNOW", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Can't add video input"])
-        }
-        writer.add(input)
     }
 
     /// Thread-safe. Frames arriving while the encoder is busy are dropped.
@@ -87,7 +92,7 @@ final class VideoRecorder {
         }
     }
 
-    private static func saveToPhotos(_ url: URL, completion: @escaping (String?) -> Void) {
+    static func saveToPhotos(_ url: URL, completion: @escaping (String?) -> Void) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {

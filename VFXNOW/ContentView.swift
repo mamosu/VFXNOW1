@@ -10,6 +10,7 @@ struct MetalPreview: UIViewRepresentable {
 struct ContentView: View {
     @StateObject private var model = EncoderModel()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var pinchBase: Float?
 
     private let panel = Color(red: 43 / 255, green: 43 / 255, blue: 43 / 255)
     private let accent = Color(red: 0, green: 133 / 255, blue: 1)
@@ -17,7 +18,8 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            MetalPreview(model: model).ignoresSafeArea()
+            MetalPreview(model: model)
+                .ignoresSafeArea()
 
             // Keep the UI inside the 16:9 frame area, like the original.
             GeometryReader { geo in
@@ -30,12 +32,23 @@ struct ContentView: View {
 
             if let text = model.unsupported {
                 Text(text)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
                     .font(.system(size: 15, weight: .light, design: .rounded))
                     .foregroundStyle(.white)
                     .padding()
                     .background(panel, in: RoundedRectangle(cornerRadius: 8))
             }
         }
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onChanged { scale in
+                    let base = pinchBase ?? model.zoom
+                    pinchBase = base
+                    model.zoom = min(max(base * Float(scale), 1), EncoderModel.maxZoom)
+                }
+                .onEnded { _ in pinchBase = nil }
+        )
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onChange(of: scenePhase) { phase in
@@ -46,6 +59,9 @@ struct ContentView: View {
             }
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .fullScreenCover(isPresented: $model.showingImport, onDismiss: { model.importClosed() }) {
+            ImportView().preferredColorScheme(.dark)
+        }
     }
 
     private var overlay: some View {
@@ -62,6 +78,8 @@ struct ContentView: View {
                     recordButton
                 }
                 Spacer()
+                zoomBar
+                    .padding(.bottom, 6)
                 if let message = model.message {
                     Text(message)
                         .font(.system(size: 12, weight: .light, design: .rounded))
@@ -119,6 +137,18 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .disabled(model.unsupported != nil)
 
+            if !model.isRecording {
+                if model.canSwitchCamera {
+                    iconButton("arrow.triangle.2.circlepath.camera",
+                               label: model.camera == .back ? "Front" : "Back") {
+                        model.switchCamera()
+                    }
+                }
+                iconButton("square.and.arrow.down.on.square", label: "Import") {
+                    model.openImport()
+                }
+            }
+
             if let start = model.recordingStart {
                 TimelineView(.periodic(from: start, by: 1)) { ctx in
                     let s = Int(ctx.date.timeIntervalSince(start))
@@ -129,6 +159,42 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private var zoomBar: some View {
+        HStack(spacing: 6) {
+            ForEach([Float(1), 2, 3], id: \.self) { z in
+                let selected = abs(model.zoom - z) < 0.05
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { model.zoom = z }
+                } label: {
+                    Text(selected ? String(format: "%.0f×", z)
+                         : (model.zoom > z - 0.5 && model.zoom < z + 0.5
+                            ? String(format: "%.1f×", model.zoom) : String(format: "%.0f", z)))
+                        .font(.system(size: 12, weight: selected ? .semibold : .light, design: .rounded))
+                        .foregroundStyle(selected ? Color.yellow : .white)
+                        .frame(width: 36, height: 36)
+                        .background(panel.opacity(0.85), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .opacity(model.unsupported == nil ? 1 : 0)
+    }
+
+    private func iconButton(_ symbol: String, label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                Text(label)
+            }
+            .font(.system(size: 12, weight: .light, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: 80, height: 30)
+            .background(panel, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
     }
 
     private func fit16x9(in size: CGSize) -> CGRect {

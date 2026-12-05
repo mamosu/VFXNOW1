@@ -18,6 +18,8 @@ workflows:
       - name: Install Metal toolchain
         script: |
           xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already present"
+      - name: Download Depth Anything V2 model
+        script: ./scripts/fetch_model.sh
       - name: Build unsigned app
         script: |
           set -o pipefail
@@ -61,6 +63,8 @@ workflows:
       - name: Install Metal toolchain
         script: |
           xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already present"
+      - name: Download Depth Anything V2 model
+        script: ./scripts/fetch_model.sh
       - name: Set bundle ID
         script: |
           sed -i '' "s/com\.yourname\.vfxnow/$BUNDLE_ID/g" "$XCODE_PROJECT/project.pbxproj"

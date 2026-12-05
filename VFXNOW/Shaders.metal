@@ -13,7 +13,7 @@
 //
 //  "uv" below always uses the Unity convention: origin at the BOTTOM-left,
 //  v pointing up. Camera textures in Metal have their origin at the top-left,
-//  which is why uvFix() flips v (exactly like the original shader).
+//  so the encoder maps frame uv -> image uv with an affine transform.
 //
 
 #include <metal_stdlib>
@@ -82,11 +82,6 @@ static float2 uvStencilToFull(float2 uv) { return uv * 0.5; }
 static float2 uvDepthToFull(float2 uv)   { return uv * 0.5 + float2(0, 0.5); }
 static float2 uvColorToFull(float2 uv)   { uv.x = mix(0.5, 1.0, uv.x); return uv; }
 
-// Aspect ratio compensation (4:3 camera -> 16:9) & vertical flip
-static float2 uvFix(float2 uv, float aspectFix) {
-    uv.y = (0.5 - uv.y) * aspectFix + 0.5;
-    return uv;
-}
 
 // Manual bilinear fetch (32-bit float textures aren't filterable on every GPU)
 static float sampleFloat(texture2d<float> t, float2 uv) {
@@ -108,8 +103,9 @@ static float sampleFloat(texture2d<float> t, float2 uv) {
 
 struct EncoderParams {
     float2 depthRange;
-    float  aspectFix;
-    float  padding;
+    float2 padding;
+    float4 row0;   // affine map: frame uv (top-left origin) -> camera image uv
+    float4 row1;   // (handles crop, front/back orientation and zoom)
 };
 
 vertex VOut encoderVertex(uint vid [[vertex_id]]) {
@@ -127,6 +123,15 @@ static bool encodeMetadata(float2 uv, constant float *metadata) {
     return (as_type<uint>(metadata[tc.x]) >> tc.y) & 1;
 }
 
+static float2 imageUV(float2 uv, constant EncoderParams &p) {
+    float3 q = float3(uv.x, 1 - uv.y, 1);
+    return float2(dot(p.row0.xyz, q), dot(p.row1.xyz, q));
+}
+
+static float3 mux(float2 uv, float m, float3 c, float3 z, float s) {
+    return uv.x > 0.5 ? c : (uv.y > 0.5 ? z : float3(s, 0, m));
+}
+
 fragment float4 encoderFragment(VOut in [[stage_in]],
                                 texture2d<float> textureY    [[texture(0)]],
                                 texture2d<float> textureCbCr [[texture(1)]],
@@ -140,21 +145,59 @@ fragment float4 encoderFragment(VOut in [[stage_in]],
     float m = encodeMetadata(uv, metadata) ? 1.0 : 0.0;
 
     // Color
-    float2 uv_c = uvFix(uvFullToColor(uv), p.aspectFix);
+    float2 uv_c = imageUV(uvFullToColor(uv), p);
     float y = textureY.sample(linearSampler, uv_c).r;
     float2 cbcr = textureCbCr.sample(linearSampler, uv_c).rg;
     float3 c = yCbCrToSRGB(y, cbcr);
 
-    // Hue-encoded depth
-    float depth = sampleFloat(depthTex, uvFix(uvFullToDepth(uv), p.aspectFix));
+    // Hue-encoded depth (LiDAR or TrueDepth, meters). Holes/NaN -> 0.
+    float depth = sampleFloat(depthTex, imageUV(uvFullToDepth(uv), p));
+    depth = (depth > 0 && depth < 1000) ? depth : 0;
     float3 z = encodeDepth(depth, p.depthRange);
 
     // Human stencil
-    float s = stencilTex.sample(linearSampler, uvFix(uvFullToStencil(uv), p.aspectFix)).r;
+    float s = stencilTex.sample(linearSampler, imageUV(uvFullToStencil(uv), p)).r;
 
-    // Multiplexing
-    float3 rgb = uv.x > 0.5 ? c : (uv.y > 0.5 ? z : float3(s, 0, m));
-    return float4(saturate(rgb), 1);
+    return float4(saturate(mux(uv, m, c, z, s)), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Import encoder pass: existing footage + AI depth (Depth Anything V2)
+// ---------------------------------------------------------------------------
+
+struct ImportParams {
+    float2 depthRange;  // near, far (meters)
+    float2 dispRange;   // min/max of the model output for this frame
+    float4 options;     // x: invert (1 = model output is "bright = far")
+};
+
+static float2 flipV(float2 uv) { return float2(uv.x, 1 - uv.y); }
+
+fragment float4 importEncoderFragment(VOut in [[stage_in]],
+                                      texture2d<float> colorTex   [[texture(0)]],
+                                      texture2d<float> dispTex    [[texture(1)]],
+                                      texture2d<float> stencilTex [[texture(2)]],
+                                      constant ImportParams &p    [[buffer(0)]],
+                                      constant float *metadata    [[buffer(1)]]) {
+    float2 uv = in.uv;
+
+    float m = encodeMetadata(uv, metadata) ? 1.0 : 0.0;
+
+    // Color: the source frame, already cropped to 16:9
+    float3 c = colorTex.sample(linearSampler, flipV(uvFullToColor(uv))).rgb;
+
+    // Depth Anything outputs relative inverse depth (disparity, bright = near).
+    // Normalize it, then map to metric-ish depth between near and far.
+    float raw = sampleFloat(dispTex, flipV(uvFullToDepth(uv)));
+    float d = saturate((raw - p.dispRange.x) / max(p.dispRange.y - p.dispRange.x, 1e-6));
+    if (p.options.x > 0.5) d = 1 - d;
+    float depth = 1 / mix(1 / p.depthRange.y, 1 / p.depthRange.x, d);
+    float3 z = encodeDepth(depth, p.depthRange);
+
+    // Person segmentation (Vision)
+    float s = stencilTex.sample(linearSampler, flipV(uvFullToStencil(uv))).r;
+
+    return float4(saturate(mux(uv, m, c, z, s)), 1);
 }
 
 // ---------------------------------------------------------------------------

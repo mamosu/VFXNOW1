@@ -22,9 +22,19 @@ The layout, depth encoding and metadata barcode match the original Metavido enco
 - **Live preview.** The preview is decoded from the encoded frame itself. Zebra stripes mark areas outside the depth range, blue lines are depth contours every 25 cm, and a yellow outline marks people.
 - Recording stops by itself if the app goes into the background.
 
+## New in 1.1
+- **Convert existing footage (Import).** Pick any video from Photos. The **Depth Anything V2** AI model (Apple's Core ML build, on the Neural Engine) estimates depth for every frame, and Vision cuts out people. The result is saved to Photos as a Metavido clip.
+  - Depth Anything gives *relative* depth. **Near** and **Far** set the real-world scale, and **Field of view** sets the lens. The camera is treated as fixed.
+  - **Invert depth** is there in case near and far come out swapped.
+  - This works on any iPhone; it doesn't need LiDAR.
+- **Front camera.** Uses the TrueDepth sensor (Face ID iPhones) for depth plus the person cutout. Tap **Front/Back** to switch. The front camera doesn't track movement, so its camera pose stays put.
+- **Zoom.** Pinch, or tap **1× / 2× / 3×** (up to 5×). This is digital zoom, and the recorded field of view follows it, so decoders stay accurate.
+
+The AI model (about 50 MB) isn't stored in the repo. `scripts/fetch_model.sh` downloads it from Hugging Face during each Codemagic build. If you build in Xcode, run that script once first.
+
 ## Requirements
 - A Mac with **Xcode 16 or newer**
-- An iPhone or iPad **with LiDAR** (iPhone 12 Pro or newer Pro models, or an iPad Pro from 2020 or later)
+- For back-camera recording, an iPhone or iPad **with LiDAR** (iPhone 12 Pro or newer Pro models, or an iPad Pro from 2020 or later). The front camera needs Face ID. Import works on any device running iOS 16 or later.
 - iOS 16 or newer
 - An **Apple Developer Program** membership ($99/yr). TestFlight needs one.
 
