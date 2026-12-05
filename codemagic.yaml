@@ -15,6 +15,9 @@ workflows:
     environment:
       xcode: latest
     scripts:
+      - name: Install Metal toolchain
+        script: |
+          xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already present"
       - name: Build unsigned app
         script: |
           set -o pipefail
@@ -55,6 +58,9 @@ workflows:
         APP_STORE_APPLE_ID: 1234567890         # EDIT ME (3)
       xcode: latest
     scripts:
+      - name: Install Metal toolchain
+        script: |
+          xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already present"
       - name: Set bundle ID
         script: |
           sed -i '' "s/com\.yourname\.vfxnow/$BUNDLE_ID/g" "$XCODE_PROJECT/project.pbxproj"
