@@ -25,10 +25,13 @@ final class EncoderRenderer: NSObject, MTKViewDelegate {
     var recorder: VideoRecorder?
     var origin = SIMD3<Float>(repeating: 0)
     var zoom: Float = 1
+    /// When set, frames come from the AI camera engine instead of ARKit.
+    weak var aiEngine: AICaptureEngine?
 
     /// Call when switching cameras so stale front-camera depth isn't reused.
     func resetCameraState() {
         lastFrontDepth = nil
+        aiFrame = nil
         encodedTexture = nil
         encodedTextureRef = nil
         lastTimestamp = -1
@@ -45,6 +48,7 @@ final class EncoderRenderer: NSObject, MTKViewDelegate {
 
     private var lastTimestamp: TimeInterval = -1
     private var lastFrontDepth: CVPixelBuffer?
+    private var aiFrame: EncodedFrame?
     private var encodedTexture: MTLTexture?
     private var encodedTextureRef: CVMetalTexture?
     private let inFlight = DispatchSemaphore(value: 3)
@@ -216,7 +220,12 @@ final class EncoderRenderer: NSObject, MTKViewDelegate {
         guard let cmd = queue.makeCommandBuffer() else { inFlight.signal(); return }
         cmd.addCompletedHandler { [inFlight] _ in inFlight.signal() }
 
-        if let frame = session.currentFrame, frame.timestamp != lastTimestamp {
+        if let ai = aiEngine {
+            // AI capture encodes on its own queue; just show its newest frame.
+            aiFrame = ai.currentFrame // holds the texture's CoreVideo backing
+            encodedTexture = aiFrame?.texture
+            encodedTextureRef = nil
+        } else if let frame = session.currentFrame, frame.timestamp != lastTimestamp {
             lastTimestamp = frame.timestamp
             encode(frame, into: cmd)
         }

@@ -199,7 +199,7 @@
 				INFOPLIST_FILE = "VFXNOW-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = VFXNOW;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
-				INFOPLIST_KEY_NSCameraUsageDescription = "VFXNOW uses the camera, LiDAR and TrueDepth sensors to record AR-ready video with depth and camera tracking.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "VFXNOW uses the camera and LiDAR scanner to record AR-ready video with depth and camera tracking.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "VFXNOW saves your recordings to your photo library.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;
@@ -237,7 +237,7 @@
 				INFOPLIST_FILE = "VFXNOW-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = VFXNOW;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
-				INFOPLIST_KEY_NSCameraUsageDescription = "VFXNOW uses the camera, LiDAR and TrueDepth sensors to record AR-ready video with depth and camera tracking.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "VFXNOW uses the camera and LiDAR scanner to record AR-ready video with depth and camera tracking.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "VFXNOW saves your recordings to your photo library.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIRequiresFullScreen = YES;

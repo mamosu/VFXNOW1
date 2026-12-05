@@ -27,8 +27,11 @@ The layout, depth encoding and metadata barcode match the original Metavido enco
   - Depth Anything gives *relative* depth. **Near** and **Far** set the real-world scale, and **Field of view** sets the lens. The camera is treated as fixed.
   - **Invert depth** is there in case near and far come out swapped.
   - This works on any iPhone; it doesn't need LiDAR.
-- **Front camera.** Uses the TrueDepth sensor (Face ID iPhones) for depth plus the person cutout. Tap **Front/Back** to switch. The front camera doesn't track movement, so its camera pose stays put.
-- **Zoom.** Pinch, or tap **1× / 2× / 3×** (up to 5×). This is digital zoom, and the recorded field of view follows it, so decoders stay accurate.
+- **Two depth modes** (back camera), switched with **LiDAR | AI**:
+  - **LiDAR:** ARKit with the LiDAR scanner. Depth is in real meters and camera movement is tracked. It only works with the main lens, so zoom is digital (1×–5×).
+  - **AI:** Depth Anything V2 runs live on a regular camera feed, so you can use **every real lens: 0.5× ultra-wide, 1×, 2×, and 3×/5× telephoto**, plus smooth zoom between them. Tapping **.5** in LiDAR mode switches to AI automatically. Depth is relative (set the scale with the slider) and camera movement isn't tracked.
+- **Front camera.** Uses AI depth on every frame, so it isn't capped at TrueDepth's 15 fps, and it works on any iPhone. Color always records at full frame rate, and each frame uses the newest depth map (about 25–30 depth maps per second on recent iPhones; the live rate is shown on screen).
+- **Zoom.** Pinch, or tap the lens buttons. The recorded field of view follows the lens and zoom, so 3D tools stay lined up.
 
 The AI model (about 50 MB) isn't stored in the repo. `scripts/fetch_model.sh` downloads it from Hugging Face during each Codemagic build. If you build in Xcode, run that script once first.
 

@@ -45,7 +45,8 @@ struct ContentView: View {
                 .onChanged { scale in
                     let base = pinchBase ?? model.zoom
                     pinchBase = base
-                    model.zoom = min(max(base * Float(scale), 1), EncoderModel.maxZoom)
+                    model.zoom = min(max(base * Float(scale), model.zoomRange.lowerBound),
+                                     model.zoomRange.upperBound)
                 }
                 .onEnded { _ in pinchBase = nil }
         )
@@ -119,6 +120,8 @@ struct ContentView: View {
             .scaleEffect(0.85, anchor: .leading)
             .disabled(model.isRecording)
             .opacity(model.isRecording ? 0.4 : 1)
+
+            depthSourcePicker
         }
         .frame(width: 300)
     }
@@ -138,11 +141,9 @@ struct ContentView: View {
             .disabled(model.unsupported != nil)
 
             if !model.isRecording {
-                if model.canSwitchCamera {
-                    iconButton("arrow.triangle.2.circlepath.camera",
-                               label: model.camera == .back ? "Front" : "Back") {
-                        model.switchCamera()
-                    }
+                iconButton("arrow.triangle.2.circlepath.camera",
+                           label: model.camera == .back ? "Front" : "Back") {
+                    model.switchCamera()
                 }
                 iconButton("square.and.arrow.down.on.square", label: "Import") {
                     model.openImport()
@@ -163,23 +164,51 @@ struct ContentView: View {
 
     private var zoomBar: some View {
         HStack(spacing: 6) {
-            ForEach([Float(1), 2, 3], id: \.self) { z in
-                let selected = abs(model.zoom - z) < 0.05
+            ForEach(model.zoomPresets, id: \.self) { z in
+                // Highlight the preset nearest the current zoom
+                let nearest = model.zoomPresets.min { abs($0 - model.zoom) < abs($1 - model.zoom) }
+                let active = nearest == z
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) { model.zoom = z }
+                    withAnimation(.easeOut(duration: 0.15)) { model.selectZoom(z) }
                 } label: {
-                    Text(selected ? String(format: "%.0f×", z)
-                         : (model.zoom > z - 0.5 && model.zoom < z + 0.5
-                            ? String(format: "%.1f×", model.zoom) : String(format: "%.0f", z)))
-                        .font(.system(size: 12, weight: selected ? .semibold : .light, design: .rounded))
-                        .foregroundStyle(selected ? Color.yellow : .white)
-                        .frame(width: 36, height: 36)
+                    Text(active ? Self.zoomLabel(model.zoom) + "×" : Self.zoomLabel(z))
+                        .font(.system(size: 12, weight: active ? .semibold : .light, design: .rounded))
+                        .foregroundStyle(active ? Color.yellow : .white)
+                        .frame(width: 38, height: 38)
                         .background(panel.opacity(0.85), in: Circle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .opacity(model.unsupported == nil ? 1 : 0)
+    }
+
+    private static func zoomLabel(_ z: Float) -> String {
+        if z < 1 { return String(format: ".%.0f", z * 10) }           // ".5"
+        if abs(z - z.rounded()) < 0.05 { return String(format: "%.0f", z) }
+        return String(format: "%.1f", z)
+    }
+
+    private var depthSourcePicker: some View {
+        HStack(spacing: 8) {
+            if model.camera == .back && model.lidarAvailable {
+                Picker("Depth", selection: Binding(
+                    get: { model.depthSource },
+                    set: { model.setDepthSource($0) })) {
+                    Text("LiDAR").tag(DepthSource.lidar)
+                    Text("AI").tag(DepthSource.ai)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+                .disabled(model.isRecording)
+            }
+            Text(model.usingAI
+                 ? (model.aiDepthFPS > 0 ? String(format: "AI depth · %.0f fps", model.aiDepthFPS)
+                                         : "AI depth")
+                 : "LiDAR depth + tracking")
+                .font(.system(size: 11, weight: .light, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8))
+        }
     }
 
     private func iconButton(_ symbol: String, label: String,

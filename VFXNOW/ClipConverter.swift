@@ -31,47 +31,14 @@ final class ClipConverter {
         }
     }
 
-    private let device: MTLDevice
-    private let queue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
-    private let blackTexture: MTLTexture
-    private var textureCache: CVMetalTextureCache!
+    private let encoder: AIFrameEncoder
     private var colorPool: CVPixelBufferPool!
-    private var outputPool: CVPixelBufferPool!
     private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
 
     init() throws {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue(),
-              let library = device.makeDefaultLibrary() else { throw ConverterError.metal }
-        self.device = device
-        self.queue = queue
-
-        let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = library.makeFunction(name: "encoderVertex")
-        d.fragmentFunction = library.makeFunction(name: "importEncoderFragment")
-        d.colorAttachments[0].pixelFormat = .bgra8Unorm
-        pipeline = try device.makeRenderPipelineState(descriptor: d)
-
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm,
-                                                          width: 1, height: 1, mipmapped: false)
-        td.usage = .shaderRead
-        guard let black = device.makeTexture(descriptor: td) else { throw ConverterError.metal }
-        var zero: UInt8 = 0
-        black.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0,
-                      withBytes: &zero, bytesPerRow: 1)
-        blackTexture = black
-
-        CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
-        let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 1920,
-            kCVPixelBufferHeightKey as String: 1080,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
-        ]
-        CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &colorPool)
-        CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &outputPool)
+        guard let encoder = AIFrameEncoder() else { throw ConverterError.metal }
+        self.encoder = encoder
+        CVPixelBufferPoolCreate(nil, nil, AIFrameEncoder.bgraAttributes as CFDictionary, &colorPool)
     }
 
     // MARK: - Conversion
@@ -128,7 +95,7 @@ final class ClipConverter {
         }
 
         var started = false
-        var dispRange: (Float, Float)?
+        var normalizer = DisparityNormalizer()
         var frameIndex = 0
 
         while let sample = output.copyNextSampleBuffer() {
@@ -149,12 +116,7 @@ final class ClipConverter {
 
                 // 2. AI depth + temporally smoothed normalization (less flicker)
                 let disparity = try estimator.estimate(color)
-                let r = DepthEstimator.range(of: disparity)
-                if let p = dispRange {
-                    dispRange = (p.0 + (r.0 - p.0) * 0.2, p.1 + (r.1 - p.1) * 0.2)
-                } else {
-                    dispRange = r
-                }
+                normalizer.update(DepthEstimator.range(of: disparity))
 
                 // 3. People
                 var stencil: CVPixelBuffer?
@@ -165,11 +127,17 @@ final class ClipConverter {
                 }
 
                 // 4. Encode
-                var outBuffer: CVPixelBuffer?
-                CVPixelBufferPoolCreatePixelBuffer(nil, outputPool, &outBuffer)
-                guard let out = outBuffer else { return }
-                encode(color: color, disparity: disparity, stencil: stencil,
-                       dispRange: dispRange ?? r, settings: settings, into: out)
+                let near = max(min(settings.near, settings.far - 0.01), 0.01)
+                let range = SIMD2<Float>(near, settings.far)
+                let metadata = MetavidoMetadata.makeStatic(
+                    horizontalFOVDegrees: settings.horizontalFOV, depthRange: range)
+                guard let frame = encoder.encode(color: color, disparity: disparity,
+                                                 stencil: stencil,
+                                                 dispRange: normalizer.range ?? (0, 1),
+                                                 depthRange: range,
+                                                 invert: settings.invertDepth,
+                                                 metadata: metadata) else { return }
+                let out = frame.buffer
 
                 // 5. Write
                 if !started {
@@ -238,80 +206,10 @@ final class ClipConverter {
                          colorSpace: nil)
     }
 
-    private func cacheTexture(_ buffer: CVPixelBuffer,
-                              format: MTLPixelFormat) -> (MTLTexture, CVMetalTexture)? {
-        var ref: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, textureCache, buffer, nil, format,
-                                                  CVPixelBufferGetWidth(buffer),
-                                                  CVPixelBufferGetHeight(buffer), 0, &ref)
-        guard let ref, let tex = CVMetalTextureGetTexture(ref) else { return nil }
-        return (tex, ref)
-    }
-
-    /// Copies a small single-channel buffer into a texture (works for any backing).
-    private func copyTexture(_ buffer: CVPixelBuffer, format: MTLPixelFormat,
-                             bytesPerPixel: Int) -> MTLTexture? {
-        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w,
-                                                          height: h, mipmapped: false)
-        td.usage = .shaderRead
-        guard let tex = device.makeTexture(descriptor: td) else { return nil }
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer),
-              CVPixelBufferGetBytesPerRow(buffer) >= w * bytesPerPixel else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base,
-                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer))
-        return tex
-    }
-
-    private func encode(color: CVPixelBuffer, disparity: CVPixelBuffer, stencil: CVPixelBuffer?,
-                        dispRange: (Float, Float), settings: Settings, into out: CVPixelBuffer) {
-        guard let colorTex = cacheTexture(color, format: .bgra8Unorm),
-              let outTex = cacheTexture(out, format: .bgra8Unorm),
-              let cmd = queue.makeCommandBuffer() else { return }
-        let (dispFormat, dispBpp) = DepthEstimator.metalFormat(of: disparity)
-        let dispTex = copyTexture(disparity, format: dispFormat, bytesPerPixel: dispBpp)
-        let stencilTex = stencil.flatMap { copyTexture($0, format: .r8Unorm, bytesPerPixel: 1) }
-
-        let near = min(settings.near, settings.far - 0.01)
-        let range = SIMD2<Float>(max(near, 0.01), settings.far)
-        var params = ImportParams(depthRange: range,
-                                  dispRange: SIMD2(dispRange.0, dispRange.1),
-                                  options: SIMD4(settings.invertDepth ? 1 : 0, 0, 0, 0))
-        var metadata = MetavidoMetadata.makeStatic(horizontalFOVDegrees: settings.horizontalFOV,
-                                                   depthRange: range)
-
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = outTex.0
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
-        enc.setRenderPipelineState(pipeline)
-        enc.setFragmentTexture(colorTex.0, index: 0)
-        enc.setFragmentTexture(dispTex ?? blackTexture, index: 1)
-        enc.setFragmentTexture(stencilTex ?? blackTexture, index: 2)
-        enc.setFragmentBytes(&params, length: MemoryLayout<ImportParams>.stride, index: 0)
-        enc.setFragmentBytes(&metadata, length: MemoryLayout<Float>.size * MetavidoMetadata.count,
-                             index: 1)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        enc.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
-        _ = (colorTex.1, outTex.1) // keep CoreVideo textures alive until here
-    }
-
     private func previewImage(_ buffer: CVPixelBuffer) -> UIImage? {
         let image = CIImage(cvPixelBuffer: buffer)
             .transformed(by: CGAffineTransform(scaleX: 0.4, y: 0.4))
         guard let cg = ciContext.createCGImage(image, from: image.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
-}
-
-// Must match ImportParams in Shaders.metal (32 bytes)
-struct ImportParams {
-    var depthRange: SIMD2<Float>
-    var dispRange: SIMD2<Float>
-    var options: SIMD4<Float>
 }

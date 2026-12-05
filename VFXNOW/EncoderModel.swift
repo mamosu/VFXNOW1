@@ -4,35 +4,48 @@ import SwiftUI
 
 enum CameraPosition { case back, front }
 
-/// App state for the encoder screen: AR session, camera, zoom, depth range, recording.
+/// Where depth comes from.
+///  - lidar: ARKit + LiDAR (back camera, main lens): metric depth + camera tracking
+///  - ai:    Depth Anything V2 on a regular camera feed: front camera or any back lens
+enum DepthSource { case lidar, ai }
+
+/// App state for the encoder screen: camera, depth source, zoom, depth range, recording.
 @MainActor
 final class EncoderModel: ObservableObject {
     let session = ARSession()
     let device = MTLCreateSystemDefaultDevice()
+    let aiEngine = AICaptureEngine()
     private(set) var renderer: EncoderRenderer?
     weak var view: MTKView?
 
-    /// Back camera needs LiDAR; front camera needs TrueDepth (Face ID devices).
-    let backAvailable = ARWorldTrackingConfiguration.isSupported
+    let lidarAvailable = ARWorldTrackingConfiguration.isSupported
         && ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth)
-    let frontAvailable = ARFaceTrackingConfiguration.isSupported
-    var canSwitchCamera: Bool { backAvailable && frontAvailable }
 
-    @Published private(set) var camera: CameraPosition
+    @Published private(set) var camera: CameraPosition = .back
+    @Published private(set) var depthSource: DepthSource
+
+    /// True when frames come from the AI engine rather than ARKit.
+    var usingAI: Bool { camera == .front || depthSource == .ai || !lidarAvailable }
 
     @Published var maxDepth: Float {
         didSet {
             UserDefaults.standard.set(maxDepth, forKey: "max_depth")
-            renderer?.depthRange = SIMD2(minDepth, maxDepth)
+            applyDepthRange()
         }
     }
-    var minDepth: Float { maxDepth / 50 }
+    /// LiDAR keeps the original Metavido ratio (far / 50); AI depth is relative,
+    /// so a closer near plane spreads it better.
+    var minDepth: Float { usingAI ? maxDepth / 10 : maxDepth / 50 }
 
-    /// Digital zoom, 1x...5x (metadata FOV follows it).
+    /// Zoom in "display" units: 0.5 = ultra-wide, 1 = main lens, 2/3/5 = tele.
     @Published var zoom: Float = 1 {
-        didSet { renderer?.zoom = zoom }
+        didSet {
+            if usingAI { aiEngine?.setZoom(zoom) } else { renderer?.zoom = zoom }
+        }
     }
-    static let maxZoom: Float = 5
+    @Published private(set) var zoomPresets: [Float] = [1, 2, 3]
+    @Published private(set) var zoomRange: ClosedRange<Float> = 1...5
+    private var pendingZoom: Float?
 
     @Published var capFrameRate: Bool {
         didSet {
@@ -46,16 +59,25 @@ final class EncoderModel: ObservableObject {
     @Published var message: String?
     @Published private(set) var unsupported: String?
     @Published var showingImport = false
+    @Published private(set) var aiDepthFPS: Double = 0
 
     private var recorder: VideoRecorder?
     private var sessionPausedForImport = false
+    private var fpsTimer: Timer?
 
     init() {
         let d = UserDefaults.standard
         maxDepth = d.object(forKey: "max_depth") != nil ? d.float(forKey: "max_depth") : 5
         capFrameRate = d.object(forKey: "fps_cap_preference") != nil
             ? d.bool(forKey: "fps_cap_preference") : true
-        camera = ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) ? .back : .front
+        depthSource = ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) ? .lidar : .ai
+
+        fpsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.aiDepthFPS = self.usingAI ? (self.aiEngine?.depthFPS ?? 0) : 0
+            }
+        }
     }
 
     func makeView() -> MTKView {
@@ -66,8 +88,6 @@ final class EncoderModel: ObservableObject {
         if let device, renderer == nil {
             renderer = EncoderRenderer(session: session, device: device,
                                        viewFormat: v.colorPixelFormat)
-            renderer?.depthRange = SIMD2(minDepth, maxDepth)
-            renderer?.zoom = zoom
         }
         v.delegate = renderer
         view = v
@@ -75,25 +95,49 @@ final class EncoderModel: ObservableObject {
         return v
     }
 
-    // MARK: - AR session
+    private func applyDepthRange() {
+        let range = SIMD2(minDepth, maxDepth)
+        renderer?.depthRange = range
+        aiEngine?.depthRange = range
+    }
+
+    // MARK: - Sessions
 
     func runSession() {
         guard !sessionPausedForImport else { return }
-        guard renderer != nil else {
+        guard let renderer else {
             unsupported = "Metal isn't available on this device."
             return
         }
-        guard backAvailable || frontAvailable else {
-            unsupported = "Live recording needs a LiDAR or Face ID device. You can still convert footage with Import."
-            return
-        }
         unsupported = nil
-
+        applyDepthRange()
         let fps = capFrameRate ? 30 : 60
-        let config: ARConfiguration
+        view?.preferredFramesPerSecond = fps
+        view?.isPaused = false
 
-        switch camera {
-        case .back:
+        if usingAI {
+            session.pause()
+            guard let aiEngine else {
+                unsupported = "Couldn't start the AI camera."
+                return
+            }
+            renderer.aiEngine = aiEngine
+            let target = pendingZoom ?? 1
+            pendingZoom = nil
+            aiEngine.start(position: camera == .front ? .front : .back, fps: fps) { [weak self] error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let error { self.message = error; return }
+                    self.zoomPresets = aiEngine.lensPresets
+                    self.zoomRange = aiEngine.zoomRange
+                    self.zoom = min(max(target, self.zoomRange.lowerBound), self.zoomRange.upperBound)
+                    if let modelError = aiEngine.modelError { self.message = modelError }
+                }
+            }
+        } else {
+            aiEngine?.stop()
+            renderer.aiEngine = nil
+
             let c = ARWorldTrackingConfiguration()
             c.isAutoFocusEnabled = true
             var semantics: ARConfiguration.FrameSemantics = [.smoothedSceneDepth]
@@ -104,28 +148,17 @@ final class EncoderModel: ObservableObject {
             if let f = Self.pickFormat(ARWorldTrackingConfiguration.supportedVideoFormats, fps: fps) {
                 c.videoFormat = f
             }
-            config = c
+            session.run(c, options: [.resetTracking, .removeExistingAnchors])
 
-        case .front:
-            // TrueDepth gives depth (capturedDepthData); no world tracking,
-            // so the camera pose stays (nearly) fixed.
-            let c = ARFaceTrackingConfiguration()
-            c.maximumNumberOfTrackedFaces = 1
-            if ARFaceTrackingConfiguration.supportsFrameSemantics(.personSegmentation) {
-                c.frameSemantics = [.personSegmentation]
-            }
-            if let f = Self.pickFormat(ARFaceTrackingConfiguration.supportedVideoFormats, fps: fps) {
-                c.videoFormat = f
-            }
-            config = c
+            // ARKit only uses the main lens: digital zoom 1x-5x. The 0.5x button
+            // switches to AI depth so the ultra-wide lens can be used.
+            zoomPresets = (AICaptureEngine.hasUltraWide ? [0.5] : []) + [1, 2, 3]
+            zoomRange = 1...5
+            zoom = 1
         }
-
-        view?.preferredFramesPerSecond = fps
-        view?.isPaused = false
-        session.run(config, options: [.resetTracking, .removeExistingAnchors])
     }
 
-    /// Prefers a 4:3 format at the requested frame rate (matches the depth map aspect).
+    /// Prefers a 4:3 format at the requested frame rate (matches the LiDAR depth aspect).
     private static func pickFormat(_ formats: [ARConfiguration.VideoFormat],
                                    fps: Int) -> ARConfiguration.VideoFormat? {
         let matching = formats.filter { $0.framesPerSecond == fps }
@@ -137,14 +170,37 @@ final class EncoderModel: ObservableObject {
     func pauseSession() {
         if isRecording { stopRecording() }
         session.pause()
+        aiEngine?.stop()
     }
 
     func switchCamera() {
-        guard canSwitchCamera, !isRecording else { return }
+        guard !isRecording else { return }
         camera = camera == .back ? .front : .back
-        zoom = 1
+        pendingZoom = nil
         renderer?.resetCameraState()
         runSession()
+    }
+
+    func setDepthSource(_ source: DepthSource) {
+        guard !isRecording, source != depthSource, camera == .back else { return }
+        if source == .lidar && !lidarAvailable { return }
+        depthSource = source
+        pendingZoom = nil
+        renderer?.resetCameraState()
+        runSession()
+    }
+
+    /// Zoom button tapped. In LiDAR mode, 0.5x switches to AI depth (ultra-wide lens).
+    func selectZoom(_ z: Float) {
+        if !usingAI && z < 1 {
+            guard !isRecording else { return }
+            depthSource = .ai
+            pendingZoom = z
+            renderer?.resetCameraState()
+            runSession()
+        } else {
+            zoom = min(max(z, zoomRange.lowerBound), zoomRange.upperBound)
+        }
     }
 
     // MARK: - Import
@@ -153,12 +209,14 @@ final class EncoderModel: ObservableObject {
         if isRecording { stopRecording() }
         sessionPausedForImport = true
         session.pause()
+        aiEngine?.stop()
         view?.isPaused = true
         showingImport = true
     }
 
     func importClosed() {
         sessionPausedForImport = false
+        renderer?.resetCameraState()
         runSession()
     }
 
@@ -168,12 +226,13 @@ final class EncoderModel: ObservableObject {
         guard !isRecording, let renderer, unsupported == nil else { return }
         do {
             let rec = try VideoRecorder(frameRate: capFrameRate ? 30 : 60)
-            // Camera position reset: recorded positions start at the origin.
-            if let frame = session.currentFrame {
+            // Camera position reset (LiDAR mode): recorded positions start at the origin.
+            if !usingAI, let frame = session.currentFrame {
                 renderer.origin = MetavidoMetadata.unityPosition(frame.camera.transform)
             }
             recorder = rec
             renderer.recorder = rec
+            aiEngine?.recorder = rec
             isRecording = true
             recordingStart = Date()
         } catch {
@@ -184,6 +243,7 @@ final class EncoderModel: ObservableObject {
     func stopRecording() {
         guard isRecording, let rec = recorder else { return }
         renderer?.recorder = nil
+        aiEngine?.recorder = nil
         recorder = nil
         isRecording = false
         recordingStart = nil
