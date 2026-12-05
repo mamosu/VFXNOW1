@@ -44,7 +44,8 @@ jobs:
 
       - name: Show errors
         if: failure()
-        run: grep -E "error:|warning: unable" build/xcodebuild.log | head -100 || true
+        run: |
+          grep -E "error:" build/xcodebuild.log | head -100 || true
 
       - name: Package .ipa
         run: |
