@@ -1,0 +1,89 @@
+# Builds "VFXNOW Depth" for Windows and publishes it as the "windows" release.
+# Download: https://github.com/mamosu/VFXNOW1/releases/download/windows/VFXNOW-Depth-Windows.zip
+
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/build-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download models
+        run: python tools/download_models.py
+
+      - name: Test with the real Depth Anything V2 model
+        env:
+          VFXNOW_REAL_MODEL: "1"
+          VFXNOW_FORCE_CPU: "1"
+        run: python -m tests.test_pipeline
+
+      - name: Package with PyInstaller
+        run: >
+          pyinstaller --noconfirm --windowed --name VFXNOW-Depth
+          --collect-all mediapipe --collect-all imageio_ffmpeg
+          --collect-binaries onnxruntime --collect-submodules onnxruntime
+          launcher.py
+
+      - name: Add models
+        shell: pwsh
+        run: Copy-Item -Recurse models dist/VFXNOW-Depth/models
+
+      - name: Smoke test the .exe (command line conversion)
+        shell: pwsh
+        run: |
+          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          & $ff -y -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30:duration=2 -c:v libx264 -pix_fmt yuv420p sample.mp4
+          $env:VFXNOW_FORCE_CPU = "1"
+          $p = Start-Process -FilePath "dist/VFXNOW-Depth/VFXNOW-Depth.exe" -ArgumentList "--cli","sample.mp4","-o","smoke","--log","smoke.log" -Wait -PassThru
+          Get-Content smoke.log
+          if ($p.ExitCode -ne 0 -or -not (Test-Path smoke/sample_metavido.mp4)) { throw "exe conversion failed" }
+          Write-Host "Output size:" (Get-Item smoke/sample_metavido.mp4).Length
+
+      - name: Screenshot the app window
+        shell: pwsh
+        run: ./tools/screenshot.ps1 -Exe "dist/VFXNOW-Depth/VFXNOW-Depth.exe" -Out "$PWD/screenshot.png"
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          Copy-Item README.txt dist/VFXNOW-Depth/
+          Compress-Archive -Path dist/VFXNOW-Depth -DestinationPath VFXNOW-Depth-Windows.zip
+          Write-Host "Zip size:" ((Get-Item VFXNOW-Depth-Windows.zip).Length / 1MB) "MB"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows
+          name: VFXNOW Depth for Windows
+          body: |
+            Converts videos to Metavido format (color + AI depth + person stencil + metadata).
+            Download **VFXNOW-Depth-Windows.zip**, unzip, run **VFXNOW-Depth.exe**.
+            Build ${{ github.run_number }} · commit ${{ github.sha }}
+          files: |
+            windows/VFXNOW-Depth-Windows.zip
+            windows/screenshot.png
+          make_latest: false
+          overwrite_files: true

@@ -3,3 +3,8 @@ DerivedData/
 xcuserdata/
 .DS_Store
 VFXNOW/DepthAnythingV2SmallF16.mlpackage/
+windows/models/
+windows/build/
+windows/dist/
+windows/*.spec
+__pycache__/

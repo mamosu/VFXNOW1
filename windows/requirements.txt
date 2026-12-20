@@ -1,0 +1,7 @@
+numpy<3
+opencv-python>=4.9
+onnxruntime-directml>=1.18
+mediapipe>=0.10.14
+imageio-ffmpeg>=0.5
+pillow>=10
+pyinstaller>=6.6
