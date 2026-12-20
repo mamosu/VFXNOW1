@@ -58,8 +58,11 @@ def run_gui() -> int:
 
     root = tk.Tk()
     root.title(f"VFXNOW Depth {VERSION}")
-    root.geometry("1000x640")
-    root.minsize(900, 560)
+    # Fit and center on the screen (leave room for the taskbar)
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    w, h = min(1000, sw - 40), min(640, sh - 100)
+    root.geometry(f"{w}x{h}+{(sw - w) // 2}+{max((sh - h) // 2 - 30, 0)}")
+    root.minsize(min(900, w), min(500, h))
 
     BG, PANEL, FG, ACCENT = "#151515", "#232323", "#eeeeee", "#0085ff"
     root.configure(bg=BG)
@@ -93,12 +96,12 @@ def run_gui() -> int:
     right = ttk.Frame(root, padding=14)
     right.pack(side="right", fill="y")
 
-    # Buttons first (packed at the bottom) so they can never be pushed off-screen
+    # File buttons at the top so they're always visible
     btns = ttk.Frame(left)
-    btns.pack(side="bottom", fill="x", pady=(8, 0))
+    btns.pack(side="top", fill="x", pady=(0, 10))
 
-    preview_box = tk.Frame(left, bg=PANEL, width=560, height=315)
-    preview_box.pack(fill="x")
+    preview_box = tk.Frame(left, bg=PANEL, width=560, height=300)
+    preview_box.pack(fill="both", expand=True)
     preview_box.pack_propagate(False)
     preview = tk.Label(preview_box, bg=PANEL, fg="#9a9a9a",
                        text="Add videos, then click Convert.\nA live preview appears here.")
@@ -112,7 +115,7 @@ def run_gui() -> int:
     overall.pack(anchor="w", pady=(4, 8))
 
     list_frame = ttk.Frame(left)
-    list_frame.pack(fill="both", expand=True)
+    list_frame.pack(fill="x")
     listbox = tk.Listbox(list_frame, bg=PANEL, fg=FG, selectbackground=ACCENT,
                          borderwidth=0, highlightthickness=0, height=4)
     listbox.pack(side="left", fill="both", expand=True)
@@ -131,7 +134,7 @@ def run_gui() -> int:
             files.pop(i)
         refresh()
 
-    add_btn = ttk.Button(btns, text="Add videos…", command=add_files)
+    add_btn = ttk.Button(btns, text="+ Add videos…", style="Accent.TButton", command=add_files)
     add_btn.pack(side="left")
     rm_btn = ttk.Button(btns, text="Remove", command=remove_selected)
     rm_btn.pack(side="left", padx=6)
