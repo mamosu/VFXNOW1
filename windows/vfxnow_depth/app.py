@@ -58,8 +58,8 @@ def run_gui() -> int:
 
     root = tk.Tk()
     root.title(f"VFXNOW Depth {VERSION}")
-    root.geometry("980x600")
-    root.minsize(860, 540)
+    root.geometry("1000x640")
+    root.minsize(900, 560)
 
     BG, PANEL, FG, ACCENT = "#151515", "#232323", "#eeeeee", "#0085ff"
     root.configure(bg=BG)
@@ -73,7 +73,14 @@ def run_gui() -> int:
     style.map("TButton", background=[("active", "#333333")])
     style.configure("Accent.TButton", background=ACCENT, foreground="white")
     style.map("Accent.TButton", background=[("active", "#2a99ff"), ("disabled", "#2b4560")])
-    style.configure("Horizontal.TProgressbar", troughcolor=PANEL, background=ACCENT)
+    style.configure("Horizontal.TProgressbar", troughcolor=PANEL, background=ACCENT,
+                    bordercolor=PANEL, lightcolor=ACCENT, darkcolor=ACCENT)
+    style.configure("Horizontal.TScale", troughcolor=PANEL, background=ACCENT,
+                    bordercolor=BG, lightcolor=ACCENT, darkcolor=ACCENT)
+    style.map("Horizontal.TScale", background=[("active", "#2a99ff")])
+    style.configure("TRadiobutton", background=BG, foreground=FG)
+    style.map("TCheckbutton", background=[("active", BG)])
+    style.map("TRadiobutton", background=[("active", BG)])
 
     files: list[Path] = []
     events: "queue.Queue[tuple]" = queue.Queue()
@@ -86,9 +93,16 @@ def run_gui() -> int:
     right = ttk.Frame(root, padding=14)
     right.pack(side="right", fill="y")
 
-    preview = tk.Label(left, bg=PANEL, fg="#9a9a9a", text="Add videos to convert",
-                       width=64, height=18)
-    preview.pack(fill="x")
+    # Buttons first (packed at the bottom) so they can never be pushed off-screen
+    btns = ttk.Frame(left)
+    btns.pack(side="bottom", fill="x", pady=(8, 0))
+
+    preview_box = tk.Frame(left, bg=PANEL, width=560, height=315)
+    preview_box.pack(fill="x")
+    preview_box.pack_propagate(False)
+    preview = tk.Label(preview_box, bg=PANEL, fg="#9a9a9a",
+                       text="Add videos, then click Convert.\nA live preview appears here.")
+    preview.pack(fill="both", expand=True)
 
     status = ttk.Label(left, text="", style="Dim.TLabel")
     status.pack(anchor="w", pady=(10, 4))
@@ -100,7 +114,7 @@ def run_gui() -> int:
     list_frame = ttk.Frame(left)
     list_frame.pack(fill="both", expand=True)
     listbox = tk.Listbox(list_frame, bg=PANEL, fg=FG, selectbackground=ACCENT,
-                         borderwidth=0, highlightthickness=0, height=6)
+                         borderwidth=0, highlightthickness=0, height=4)
     listbox.pack(side="left", fill="both", expand=True)
 
     def add_files():
@@ -117,8 +131,6 @@ def run_gui() -> int:
             files.pop(i)
         refresh()
 
-    btns = ttk.Frame(left)
-    btns.pack(fill="x", pady=(8, 0))
     add_btn = ttk.Button(btns, text="Add videos…", command=add_files)
     add_btn.pack(side="left")
     rm_btn = ttk.Button(btns, text="Remove", command=remove_selected)
@@ -252,9 +264,13 @@ def run_gui() -> int:
                     progress["value"] = p
                     status.config(text=msg)
                     if img is not None:
-                        photo = ImageTk.PhotoImage(Image.fromarray(img).resize((640, 360)))
+                        w = max(preview_box.winfo_width(), 160)
+                        h = max(preview_box.winfo_height(), 90)
+                        scale = min(w / 16, h / 9)
+                        size = (int(16 * scale), int(9 * scale))
+                        photo = ImageTk.PhotoImage(Image.fromarray(img).resize(size))
                         state["photo"] = photo
-                        preview.config(image=photo, text="", width=640, height=360)
+                        preview.config(image=photo, text="")
                 elif kind == "done":
                     state["busy"] = False
                     status.config(text=ev[1] or "All done ✓ — files saved")
